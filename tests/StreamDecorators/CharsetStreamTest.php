@@ -154,4 +154,34 @@ class CharsetStreamTest extends TestCase
             $this->assertSame($str, $this->converter->convert($streamContents, 'UTF-32', 'UTF-8'));
         }
     }
+
+    public function testWriteCharactersSplitBetweenChunks() : void
+    {
+        $str = \str_repeat('aé日😀', 5);
+        foreach (['UTF-8', 'UTF-16LE', 'GB18030'] as $charset) {
+            for ($i = 1; $i <= \strlen($str); ++$i) {
+                $stream = Psr7\Utils::streamFor(\fopen('php://temp', 'r+'));
+                $csStream = new CharsetStream(new NonClosingStream($stream), $charset, 'UTF-8');
+                foreach (\str_split($str, $i) as $chunk) {
+                    $csStream->write($chunk);
+                }
+                $this->assertSame(\mb_strlen($str, 'UTF-8'), $csStream->tell());
+                $csStream->close();
+                $this->assertSame(
+                    $str,
+                    $this->converter->convert((string) $stream, $charset, 'UTF-8'),
+                    "Writing $charset failed at $i step"
+                );
+            }
+        }
+    }
+
+    public function testWriteIncompleteCharacterAtTheEnd() : void
+    {
+        $stream = Psr7\Utils::streamFor(\fopen('php://temp', 'r+'));
+        $csStream = new CharsetStream(new NonClosingStream($stream), 'UTF-16BE', 'UTF-8');
+        $csStream->write("a\xE6\x97");
+        $csStream->close();
+        $this->assertSame("\0a\0?", (string) $stream);
+    }
 }

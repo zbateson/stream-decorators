@@ -43,6 +43,12 @@ class CharsetStream implements StreamInterface
     private string $buffer = '';
 
     /**
+     * @var string an incomplete UTF-8 character at the end of the last string
+     *      passed to write()
+     */
+    private string $incompleteWrite = '';
+
+    /**
      * @param StreamInterface $stream Stream to decorate
      * @param string $streamCharset The underlying stream's charset
      * @param string $stringCharset The charset to encode strings to (or
@@ -150,14 +156,62 @@ class CharsetStream implements StreamInterface
      * Writes the passed string to the underlying stream after converting it to
      * the target stream encoding.
      *
+     * If $stringCharset is UTF-8 and the string ends in the middle of a
+     * character, the incomplete character is written with the next call.
+     *
      * @param string $string
      * @return int the number of bytes written
      */
     public function write($string) : int
     {
+        $string = $this->incompleteWrite . $string;
+        $this->incompleteWrite = '';
+        if (\preg_match('/^UTF-?8$/i', $this->stringCharset)
+            && \preg_match('/(?:[\xC2-\xDF]|[\xE0-\xEF][\x80-\xBF]?|[\xF0-\xF4][\x80-\xBF]{0,2})$/D', $string, $matches)) {
+            $this->incompleteWrite = $matches[0];
+            $string = \substr($string, 0, -\strlen($matches[0]));
+        }
+        return $this->convertAndWrite($string);
+    }
+
+    /**
+     * Converts the passed string and writes it to the underlying stream.
+     */
+    private function convertAndWrite(string $string) : int
+    {
         $converted = $this->converter->convert($string, $this->stringCharset, $this->streamCharset);
         $written = $this->converter->getLength($converted, $this->streamCharset);
         $this->position += $written;
         return $this->stream->write($converted);
+    }
+
+    /**
+     * Writes out an incomplete character left from the last write.
+     */
+    private function beforeClose() : void
+    {
+        if ($this->incompleteWrite !== '') {
+            $string = $this->incompleteWrite;
+            $this->incompleteWrite = '';
+            $this->convertAndWrite($string);
+        }
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function close() : void
+    {
+        $this->beforeClose();
+        $this->stream->close();
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function detach()
+    {
+        $this->beforeClose();
+        return $this->stream->detach();
     }
 }
