@@ -92,6 +92,24 @@ class QuotedPrintableStreamTest extends TestCase
         }
     }
 
+    public function testReadEscapeAfterSoftLineBreak() : void
+    {
+        foreach (["=\n", "=\r\n", "=\r", "= \t\r\n"] as $softBreak) {
+            $encoded = "=D0=9F{$softBreak}=D1=80{$softBreak}{$softBreak}=D0=B8 =zz=4{$softBreak}=3D";
+            $expected = "\u{041F}\u{0440}\u{0438} =zz=4=";
+            for ($i = 1; $i <= \strlen($encoded); ++$i) {
+                $qpStream = new QuotedPrintableStream(Psr7\Utils::streamFor($encoded));
+                $read = '';
+                while (!$qpStream->eof()) {
+                    $bytes = $qpStream->read($i);
+                    $this->assertLessThanOrEqual($i, \strlen($bytes));
+                    $read .= $bytes;
+                }
+                $this->assertSame($expected, $read, \json_encode($softBreak) . " failed at $i step");
+            }
+        }
+    }
+
     public function testGetSize() : void
     {
         $str = 'Sweetest little pie';

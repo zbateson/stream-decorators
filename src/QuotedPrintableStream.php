@@ -31,6 +31,17 @@ class QuotedPrintableStream implements StreamInterface
     private string $lastLine = '';
 
     /**
+     * @var string an incomplete escape sequence or soft line break at the end
+     *      of the last block read from the underlying stream
+     */
+    private string $incomplete = '';
+
+    /**
+     * @var string decoded bytes that haven't been returned by read() yet
+     */
+    private string $buffer = '';
+
+    /**
      * @var StreamInterface $stream
      * @phpstan-ignore-next-line
      */
@@ -75,64 +86,37 @@ class QuotedPrintableStream implements StreamInterface
     }
 
     /**
-     * Reads $length chars from the underlying stream, prepending the past $pre
-     * to it first.
-     *
-     * If the characters read (including the prepended $pre) contain invalid
-     * quoted-printable characters, the underlying stream is rewound by the
-     * total number of characters ($length + strlen($pre)).
-     *
-     * The quoted-printable encoded characters are returned.  If the characters
-     * read are invalid, '3D' is returned indicating an '=' character.
+     * Returns true if the end of stream has been reached.
      */
-    private function readEncodedChars(int $length, string $pre = '') : string
+    public function eof() : bool
     {
-        $str = $pre . $this->stream->read($length);
-        $len = \strlen($str);
-        if ($len > 0 && !\preg_match('/^[0-9a-f]{2}$|^[\r\n]{1,2}.?$/is', $str) && $this->stream->isSeekable()) {
-            $this->stream->seek(-$len, SEEK_CUR);
-            return '3D';    // '=' character
-        }
-        return $str;
+        return ($this->buffer === '' && $this->incomplete === '' && $this->stream->eof());
     }
 
     /**
-     * Decodes the passed $block of text.
+     * Reads up to $length bytes from the underlying stream, and appends the
+     * decoded bytes to $this->buffer.
      *
-     * If the last or before last character is an '=' char, indicating the
-     * beginning of a quoted-printable encoded char, 1 or 2 additional bytes are
-     * read from the underlying stream respectively.
+     * If the bytes end with the beginning of an escape sequence or of a soft
+     * line break, that part is kept to be decoded with the next block.
      *
-     * @return string The decoded string
+     * @return bool false if there are no more bytes to read
      */
-    private function decodeBlock(string $block) : string
+    private function readBlockIntoBuffer(int $length) : bool
     {
-        if (\str_ends_with($block, '=')) {
-            $block .= $this->readEncodedChars(2);
-        } elseif (\substr($block, -2, 1) === '=') {
-            $first = \substr($block, -1);
-            $block = \substr($block, 0, -1);
-            $block .= $this->readEncodedChars(1, $first);
+        $read = $this->stream->read($length);
+        $block = $this->incomplete . $read;
+        $this->incomplete = '';
+        if ($read !== '' && \preg_match('/=(?:[0-9a-f]|[ \t]{0,76}\r?)$/iD', $block, $matches)) {
+            $this->incomplete = $matches[0];
+            $block = \substr($block, 0, -\strlen($matches[0]));
         }
-        return \quoted_printable_decode($block);
-    }
-
-    /**
-     * Reads up to $length characters, appends them to the passed $str string,
-     * and returns the total number of characters read.
-     *
-     * -1 is returned if there are no more bytes to read.
-     */
-    private function readRawDecodeAndAppend(int $length, string &$str) : int
-    {
-        $block = $this->stream->read($length);
-        if ($block === '') {
-            return -1;
-        }
-        $decoded = $this->decodeBlock($block);
-        $count = \strlen($decoded);
-        $str .= $decoded;
-        return $count;
+        // quoted_printable_decode treats a remaining '=' at the end as a soft
+        // line break, but it's literal if it isn't followed by a line ending
+        $literal = ($read === '') ? '/=(?=[ \t]+$)/D' : '/=(?=[ \t]*$)/D';
+        $block = \preg_replace($literal, '=3D', $block);
+        $this->buffer .= \quoted_printable_decode($block);
+        return ($read !== '');
     }
 
     /**
@@ -147,16 +131,14 @@ class QuotedPrintableStream implements StreamInterface
         if ($length <= 0 || $this->eof()) {
             return $this->stream->read($length);
         }
-        $count = 0;
-        $bytes = '';
-        while ($count < $length) {
-            $nRead = $this->readRawDecodeAndAppend($length - $count, $bytes);
-            if ($nRead === -1) {
+        while (($missing = $length - \strlen($this->buffer)) > 0) {
+            if (!$this->readBlockIntoBuffer($missing)) {
                 break;
             }
-            $this->position += $nRead;
-            $count += $nRead;
         }
+        $bytes = \substr($this->buffer, 0, $length);
+        $this->buffer = \substr($this->buffer, $length);
+        $this->position += \strlen($bytes);
         return $bytes;
     }
 
