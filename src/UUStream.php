@@ -142,7 +142,8 @@ class UUStream implements StreamInterface
         $ret = \preg_replace('/[^\x21-\xf5`\n]/', '`', $ret);
         if ($this->position === 0) {
             $matches = [];
-            if (\preg_match('/^\s*begin\s+[^\s+]\s+([^\r\n]+)\s*$/im', $ret, $matches)) {
+            // $ret can't be used here, spaces were replaced in it
+            if (\preg_match('/^[ \t]*begin[ \t]+[0-7]+[ \t]+([^\r\n]*[^\s])[ \t]*\r?$/im', $str, $matches)) {
                 $this->filename = $matches[1];
             }
             $ret = \preg_replace('/^\s*begin[^\r\n]+\s*$/im', '', $ret);
