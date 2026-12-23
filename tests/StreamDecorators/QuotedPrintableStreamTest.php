@@ -183,6 +183,35 @@ class QuotedPrintableStreamTest extends TestCase
         }
     }
 
+    public function testWriteLineEndingsAndSpacesBetweenChunks() : void
+    {
+        $contents = "a\r\n\r\nb \r\n \r c\n\r\n\t\n" . \str_repeat('x', 75) . "\r\n=\r\n\r\n";
+        for ($i = 1; $i <= \strlen($contents); ++$i) {
+            $stream = Psr7\Utils::streamFor(\fopen('php://temp', 'r+'));
+            $out = new QuotedPrintableStream(new NonClosingStream($stream));
+            foreach (\str_split($contents, $i) as $chunk) {
+                $out->write($chunk);
+            }
+            $out->close();
+            $this->assertSame(\quoted_printable_encode($contents), (string) $stream, "Writing failed at $i step");
+        }
+    }
+
+    public function testWriteLongLineInChunks() : void
+    {
+        $contents = \str_repeat("é \r", 20000);
+        $stream = Psr7\Utils::streamFor(\fopen('php://temp', 'r+'));
+        $out = new QuotedPrintableStream(new NonClosingStream($stream));
+        foreach (\str_split($contents, 777) as $chunk) {
+            $out->write($chunk);
+        }
+        $out->close();
+        $this->assertSame($contents . "\r\n", \quoted_printable_decode((string) $stream));
+        foreach (\explode("\r\n", (string) $stream) as $line) {
+            $this->assertLessThanOrEqual(76, \strlen($line));
+        }
+    }
+
     public function testSeekUnsopported() : void
     {
         $stream = Psr7\Utils::streamFor(\quoted_printable_encode('Sweetest little pie'));

@@ -26,7 +26,13 @@ class QuotedPrintableStream implements StreamInterface
     private int $position = 0;
 
     /**
-     * @var string Last line of written text (used to maintain good line-breaks)
+     * @var int maximum number of unencoded bytes to keep in $lastLine
+     */
+    private const MAX_LAST_LINE_LENGTH = 8192;
+
+    /**
+     * @var string Last line of written text.  It's encoded when the line is
+     *      complete, because its encoding depends on the bytes following it.
      */
     private string $lastLine = '';
 
@@ -173,29 +179,31 @@ class QuotedPrintableStream implements StreamInterface
      */
     public function write($string) : int
     {
-        $encodedLine = \quoted_printable_encode($this->lastLine);
-        $lineAndString = \rtrim(\quoted_printable_encode($this->lastLine . $string), "\r\n");
-        $write = \substr($lineAndString, \strlen($encodedLine));
-        $this->stream->write($write);
+        $this->lastLine .= $string;
         $written = \strlen($string);
         $this->position += $written;
 
-        $lpos = \strrpos($lineAndString, "\n");
-        $lastLine = $lineAndString;
-        if ($lpos !== false) {
-            $lastLine = \substr($lineAndString, $lpos + 1);
+        $pos = \strrpos($this->lastLine, "\r\n", \max(0, \strlen($this->lastLine) - $written - 1));
+        if ($pos !== false) {
+            $this->stream->write(\quoted_printable_encode(\substr($this->lastLine, 0, $pos + 2)));
+            $this->lastLine = \substr($this->lastLine, $pos + 2);
         }
-        $this->lastLine = \quoted_printable_decode($lastLine);
+        if (\strlen($this->lastLine) > self::MAX_LAST_LINE_LENGTH) {
+            // the last byte is kept because it could be the CR of a CRLF
+            $this->stream->write(\quoted_printable_encode(\substr($this->lastLine, 0, -1)) . "=\r\n");
+            $this->lastLine = \substr($this->lastLine, -1);
+        }
         return $written;
     }
 
     /**
-     * Writes out a final CRLF if the current line isn't empty.
+     * Writes out the last line followed by a CRLF if it isn't empty.
      */
     private function beforeClose() : void
     {
         if ($this->isWritable() && $this->lastLine !== '') {
-            $this->stream->write("\r\n");
+            // encoded together so a space at the end of the line is escaped
+            $this->stream->write(\quoted_printable_encode($this->lastLine . "\r\n"));
             $this->lastLine = '';
         }
     }
