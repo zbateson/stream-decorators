@@ -4,6 +4,7 @@ namespace ZBateson\StreamDecorators;
 
 use GuzzleHttp\Psr7;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -87,6 +88,79 @@ class CharsetStreamTest extends TestCase
         $i = 0;
         while (($chr = $csStream->read(1)) !== '') {
             $this->assertSame(\mb_substr($str, $i++, 1, 'UTF-8'), $chr, "Failed reading to false on substr $i");
+        }
+    }
+
+    public static function multiByteCharsetProvider() : array
+    {
+        $japanese = "日本語テキスト abc 漢字かな混じり文。\r\n";
+        $korean = "한국어 텍스트 abc 가나다.\r\n";
+        $chinese = "中文文本 abc 汉字测试。\r\n";
+        $emoji = "a😀b日c😀😀";
+        return [
+            'utf-8' => ['UTF-8', $japanese],
+            'utf-8 without line feeds' => ['UTF-8', $emoji],
+            'iso-2022-jp' => ['ISO-2022-JP', $japanese],
+            'euc-jp' => ['EUC-JP', $japanese],
+            'shift_jis' => ['SJIS', $japanese],
+            'gb18030' => ['GB18030', $chinese],
+            'hz' => ['HZ', $chinese],
+            'euc-kr' => ['EUC-KR', $korean],
+            'cp949 (iconv)' => ['CP949', $korean],
+            'utf-7' => ['UTF-7', $japanese],
+            'utf-16' => ['UTF-16', $emoji],
+            'utf-16le' => ['UTF-16LE', $emoji],
+            'utf-32be' => ['UTF-32BE', $emoji],
+        ];
+    }
+
+    #[DataProvider('multiByteCharsetProvider')]
+    public function testReadMultiByteCharsetInChunks(string $charset, string $line) : void
+    {
+        $str = \str_repeat($line, 200);
+        $encoded = $this->converter->convert($str, 'UTF-8', $charset);
+        foreach ([1, 7, 100, 1000, 8192] as $length) {
+            $csStream = new CharsetStream(Psr7\Utils::streamFor($encoded), $charset, 'UTF-8');
+            $read = '';
+            while (!$csStream->eof()) {
+                $chars = $csStream->read($length);
+                $this->assertLessThanOrEqual($length, \mb_strlen($chars, 'UTF-8'));
+                $read .= $chars;
+            }
+            $this->assertSame($str, $read, "Reading $charset failed with a length of $length");
+            $this->assertSame(\mb_strlen($str, 'UTF-8'), $csStream->tell());
+        }
+    }
+
+    public function testReadUtf16WithByteOrderMarkInChunks() : void
+    {
+        $str = \str_repeat('a😀b日c😀😀', 200);
+        foreach (['UTF-16LE' => "\xFF\xFE", 'UTF-16BE' => "\xFE\xFF"] as $charset => $bom) {
+            $encoded = $bom . $this->converter->convert($str, 'UTF-8', $charset);
+            $csStream = new CharsetStream(Psr7\Utils::streamFor($encoded), 'UTF-16', 'UTF-8');
+            $read = '';
+            while (!$csStream->eof()) {
+                $read .= $csStream->read(100);
+            }
+            $this->assertSame($str, $read, "Reading $charset with a byte order mark failed");
+        }
+    }
+
+    public function testReadUtf16AliasesAndLongLinesInChunks() : void
+    {
+        // 0x0A is part of some of these characters in UTF-16
+        $str = \str_repeat("a\u{4E0A}\u{010A}\n\u{0A0A}b", 400);
+        foreach (['unicode', 'csUnicode', 'UnicodeLittle', 'UnicodeBig', 'UTF-8', 'ISO-8859-1'] as $charset) {
+            $expected = ($charset === 'ISO-8859-1') ? \str_repeat("a\u{E9}b", 2000) : $str;
+            $encoded = $this->converter->convert($expected, 'UTF-8', $charset);
+            foreach ([1, 100, 8192] as $length) {
+                $csStream = new CharsetStream(Psr7\Utils::streamFor($encoded), $charset, 'UTF-8');
+                $read = '';
+                while (!$csStream->eof()) {
+                    $read .= $csStream->read($length);
+                }
+                $this->assertSame($expected, $read, "Reading $charset failed with a length of $length");
+            }
         }
     }
 
