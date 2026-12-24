@@ -106,7 +106,10 @@ class DecoratedCachingStream implements StreamInterface
         }
     }
 
-    private function cacheBytes(int $size) : void {
+    /**
+     * @return bool true if bytes were read from the stream
+     */
+    private function cacheBytes(int $size) : bool {
         if (!$this->readStream->eof()) {
             $data = $this->readStream->read(max($this->minBytesCache, $size));
             $this->writeStream->write($data);
@@ -115,16 +118,24 @@ class DecoratedCachingStream implements StreamInterface
                 $this->writeStream->close();
                 $this->writeStream = null;
             }
+            return $data !== '';
         }
+        return false;
     }
 
     public function read($length): string
     {
         $data = $this->stream->read($length);
         $remaining = $length - strlen($data);
-        if ($remaining > 0) {
-            $this->cacheBytes($remaining);
+        // a decorator may keep bytes back until it's written more of them or
+        // closed, so a block read from the stream may not add any bytes
+        while ($remaining > 0) {
+            $cached = $this->cacheBytes($remaining);
             $data .= $this->stream->read($remaining);
+            $remaining = $length - strlen($data);
+            if ($data !== '' || !$cached) {
+                break;
+            }
         }
         return $data;
     }

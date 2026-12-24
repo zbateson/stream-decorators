@@ -120,4 +120,16 @@ class DecoratedCachingStreamTest extends TestCase
         }, 3);
         $this->assertSame($encoded, $dec->getContents());
     }
+
+    public function testReadFromStreamReturningShortBlocks() : void
+    {
+        // e.g. a pipe or a socket: fewer bytes than asked for, before its end
+        $str = \str_repeat("a line ending with a line feed\n", 50);
+        $inner = Utils::streamFor($str);
+        $stream = \GuzzleHttp\Psr7\FnStream::decorate($inner, [
+            'read' => fn (int $length) => $inner->read(\min($length, 100)),
+        ]);
+        $dec = new DecoratedCachingStream($stream, fn ($s) => new QuotedPrintableStream($s));
+        $this->assertSame($str . "\r\n", \quoted_printable_decode($dec->getContents()));
+    }
 }
