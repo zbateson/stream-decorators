@@ -233,4 +233,26 @@ class UUStreamTest extends TestCase
             }
         }
     }
+
+    public function testReadFilename() : void
+    {
+        foreach (['begin 644 file.txt', 'begin 0755 my file.txt', "begin 644 \u{65E5}\u{672C}.txt "] as $header) {
+            foreach (["\n", "\r\n"] as $eol) {
+                $stream = Psr7\Utils::streamFor($header . $eol . '#0V%T' . $eol . '`' . $eol . 'end' . $eol);
+                $uuStream = new UUStream($stream);
+                $this->assertNull($uuStream->getFilename());
+                $this->assertSame('Cat', $uuStream->getContents());
+                $this->assertSame(\rtrim(\preg_replace('/^begin \d+ /', '', $header)), $uuStream->getFilename());
+            }
+        }
+    }
+
+    public function testReadWithoutFilename() : void
+    {
+        foreach (["begin 644\n", "begin 644 \r\n"] as $header) {
+            $uuStream = new UUStream(Psr7\Utils::streamFor($header . "#0V%T\n`\nend\n"));
+            $this->assertSame('Cat', $uuStream->getContents());
+            $this->assertNull($uuStream->getFilename());
+        }
+    }
 }
